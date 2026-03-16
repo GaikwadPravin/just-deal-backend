@@ -1,9 +1,6 @@
 {
   "watch": ["src"],
   "ext": "js,json",
-  "ignore": ["src/database/seed.js"],
-  "delay": 500,
-  "env": {
-    "NODE_ENV": "development"
-  }
+  "ignore": ["src/**/*.test.js"],
+  "exec": "node src/server.js"
 }

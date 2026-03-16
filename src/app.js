@@ -19,19 +19,18 @@ const usersRoutes = require('./routes/users.routes');
 
 const app = express();
 
-// ─── Security Middleware ──────────────────────────────────────────────────────
+// ─── Security ─────────────────────────────────────────────────────────────────
 app.use(helmet({ crossOriginEmbedderPolicy: false }));
 app.use(compression());
 
 // ─── CORS ─────────────────────────────────────────────────────────────────────
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000')
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000,http://localhost:5173,http://localhost:8080')
   .split(',')
   .map((o) => o.trim());
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (mobile apps, curl, Postman)
       if (!origin) return callback(null, true);
       if (allowedOrigins.includes(origin)) return callback(null, true);
       callback(new Error(`CORS blocked: ${origin}`));
@@ -43,6 +42,7 @@ app.use(
 );
 
 // ─── Body Parsing ─────────────────────────────────────────────────────────────
+// NOTE: Do NOT add express.json() limit for multipart — multer handles that
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -62,7 +62,7 @@ app.get('/api/v1/health', (req, res) => {
     data: {
       status: 'ok',
       service: 'just-deal-backend',
-      version: '1.0.0',
+      version: '2.0.0',
       environment: process.env.NODE_ENV || 'development',
       timestamp: new Date().toISOString(),
     },

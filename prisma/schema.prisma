@@ -3,19 +3,16 @@ generator client {
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 model Organization {
   id         String   @id @default(uuid()) @db.Uuid
   name       String
   created_at DateTime @default(now()) @db.Timestamptz
-
   deals       Deal[]
   memberships OrgMembership[]
-
   @@map("organizations")
 }
 
@@ -24,11 +21,9 @@ model User {
   email      String   @unique
   name       String?
   created_at DateTime @default(now()) @db.Timestamptz
-
   memberships         OrgMembership[]
   uploaded_rent_rolls RentRoll[]
   uploaded_statements OperatingStatement[]
-
   @@map("users")
 }
 
@@ -38,10 +33,8 @@ model OrgMembership {
   user_id         String   @db.Uuid
   role            String
   created_at      DateTime @default(now()) @db.Timestamptz
-
   organization Organization @relation(fields: [organization_id], references: [id])
   user         User         @relation(fields: [user_id], references: [id])
-
   @@map("org_memberships")
 }
 
@@ -66,12 +59,10 @@ model Deal {
   flags_m            Boolean   @default(false)
   date_added         DateTime  @default(now()) @db.Timestamptz
   date_modified      DateTime  @default(now()) @db.Timestamptz
-
   organization         Organization         @relation(fields: [organization_id], references: [id])
   property             Property?
   rent_rolls           RentRoll[]
   operating_statements OperatingStatement[]
-
   @@map("deals")
 }
 
@@ -102,9 +93,7 @@ model Property {
   property_manager         String?
   university_affiliation   String?
   amenities                Json     @default("{}")
-
   deal Deal @relation(fields: [deal_pk], references: [id])
-
   @@map("properties")
 }
 
@@ -118,40 +107,67 @@ model RentRoll {
   total_units         Int?
   occupied_units      Int?
   occupancy_pct       Decimal? @db.Decimal
-
-  deal     Deal           @relation(fields: [deal_pk], references: [id])
-  uploader User?          @relation(fields: [uploaded_by_user_id], references: [id])
+  processing_status   String   @default("pending")
+  floorplan_meta      Json     @default("{}")
+  deal     Deal              @relation(fields: [deal_pk], references: [id])
+  uploader User?             @relation(fields: [uploaded_by_user_id], references: [id])
   units    RentRollUnit[]
-
+  upload   RentRollUpload?
+  anomalies RentRollAnomaly[]
   @@map("rent_rolls")
 }
 
+model RentRollUpload {
+  id           String   @id @default(uuid()) @db.Uuid
+  rent_roll_id String   @unique @db.Uuid
+  raw_headers  Json     @default("[]")
+  raw_rows     Json     @default("[]")
+  column_map   Json     @default("{}")
+  total_units  Int?
+  uploaded_at  DateTime @default(now()) @db.Timestamptz
+  rent_roll RentRoll @relation(fields: [rent_roll_id], references: [id], onDelete: Cascade)
+  @@map("rent_roll_uploads")
+}
+
 model RentRollUnit {
-  id                    String   @id @default(uuid()) @db.Uuid
-  rent_roll_id          String   @db.Uuid
+  id                    String    @id @default(uuid()) @db.Uuid
+  rent_roll_id          String    @db.Uuid
   unit_no               String?
   floor_plan            String?
   net_sqft              Int?
   bedrooms              Int?
-  bathrooms             Decimal? @db.Decimal
+  bathrooms             Decimal?  @db.Decimal
   unit_type             String?
   lease_type            String?
   renovation_status     String?
   occupancy_status      String?
-  market_rent           Decimal? @db.Decimal
-  contractual_rent      Decimal? @db.Decimal
-  recurring_concessions Decimal? @db.Decimal
-  net_effective_rent    Decimal? @db.Decimal
+  market_rent           Decimal?  @db.Decimal
+  contractual_rent      Decimal?  @db.Decimal
+  recurring_concessions Decimal?  @db.Decimal
+  net_effective_rent    Decimal?  @db.Decimal
   lease_start_date      DateTime? @db.Date
   lease_end_date        DateTime? @db.Date
   move_in_date          DateTime? @db.Date
   move_out_date         DateTime? @db.Date
   tenant_name           String?
   lease_term_months     Int?
-
-  rent_roll RentRoll @relation(fields: [rent_roll_id], references: [id])
-
+  rent_escalations      Json      @default("[]")
+  rent_roll  RentRoll          @relation(fields: [rent_roll_id], references: [id])
+  anomalies  RentRollAnomaly[]
   @@map("rent_roll_units")
+}
+
+model RentRollAnomaly {
+  id           String   @id @default(uuid()) @db.Uuid
+  rent_roll_id String   @db.Uuid
+  unit_id      String   @db.Uuid
+  anomaly_type String
+  message      String
+  severity     String   @default("warning")
+  created_at   DateTime @default(now()) @db.Timestamptz
+  rent_roll RentRoll     @relation(fields: [rent_roll_id], references: [id], onDelete: Cascade)
+  unit      RentRollUnit @relation(fields: [unit_id], references: [id], onDelete: Cascade)
+  @@map("rent_roll_anomalies")
 }
 
 model OperatingStatement {
@@ -163,11 +179,9 @@ model OperatingStatement {
   budget_type         String
   uploaded_at         DateTime @default(now()) @db.Timestamptz
   uploaded_by_user_id String?  @db.Uuid
-
   deal       Deal                         @relation(fields: [deal_pk], references: [id])
   uploader   User?                        @relation(fields: [uploaded_by_user_id], references: [id])
   line_items OperatingStatementLineItem[]
-
   @@map("operating_statements")
 }
 
@@ -179,8 +193,6 @@ model OperatingStatementLineItem {
   category     String?
   is_income    Boolean
   amount       Decimal @default(0) @db.Decimal
-
   operating_statement OperatingStatement @relation(fields: [os_id], references: [id])
-
   @@map("operating_statement_line_items")
 }

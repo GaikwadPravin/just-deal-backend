@@ -1,33 +1,43 @@
 /**
- * Rent Roll Routes v3
- * Existing + capture + analytics + anomalies + export + history
+ * Rent Roll Routes — Complete v4
+ * 
+ * All endpoints: /api/v1/deals/:dealId/rent-roll/...
+ * 
+ * Order matters:
+ *   1. Static paths (no :rentRollId) FIRST
+ *   2. Per-rent-roll paths AFTER
  */
 const router = require('express').Router();
 const upload = require('../middlewares/upload');
 const { optionalAuth } = require('../middlewares/auth');
 
-// ─── Existing (unchanged) ─────────────────────────────────────────────────────
+// ─── Existing basic endpoints ─────────────────────────────────────────────────
 const {
   listRentRolls, getLatest, getUnits: getLatestUnits,
   getUnitMix, createRentRoll,
 } = require('../controllers/rentRoll.controller');
 
-// ─── New capture + analytics + export ────────────────────────────────────────
+// ─── Capture flow (upload → wizard → finalize) ────────────────────────────────
 const {
   upload: uploadFile, saveMapping,
   getFloorplans, updateFloorplans,
   getOccupancy, updateOccupancy,
   getCharges, updateCharges,
   updateRenovations, updateAffordability,
-  finalize, getDashboard, getAnalytics,
+  finalize,
   getWarnings, getHistory,
   getUnits: getCaptureUnits, getFloorPlanSummary,
   getById, deleteRentRoll, exportToExcel,
 } = require('../controllers/rentRollCapture.controller');
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Static list endpoints (no :rentRollId) — must come FIRST
-// ─────────────────────────────────────────────────────────────────────────────
+// ─── Dashboard analytics (new) ────────────────────────────────────────────────
+const {
+  getDashboard, getAnomalies, resolveAnomaly, getHistoricals,
+} = require('../controllers/rentRollDashboard.controller');
+
+// =============================================================================
+// STATIC / COLLECTION routes  (no :rentRollId — MUST come before /:rentRollId)
+// =============================================================================
 
 // GET  /api/v1/deals/:dealId/rent-roll
 router.get('/:dealId/rent-roll', optionalAuth, listRentRolls);
@@ -41,8 +51,11 @@ router.get('/:dealId/rent-roll/units', optionalAuth, getLatestUnits);
 // GET  /api/v1/deals/:dealId/rent-roll/unit-mix
 router.get('/:dealId/rent-roll/unit-mix', optionalAuth, getUnitMix);
 
-// GET  /api/v1/deals/:dealId/rent-roll/history  ← NEW
+// GET  /api/v1/deals/:dealId/rent-roll/history  ← snapshot list with anomaly counts
 router.get('/:dealId/rent-roll/history', optionalAuth, getHistory);
+
+// GET  /api/v1/deals/:dealId/rent-roll/historicals  ← RedIQ-style comparison counts
+router.get('/:dealId/rent-roll/historicals', optionalAuth, getHistoricals);
 
 // POST /api/v1/deals/:dealId/rent-roll/upload
 router.post('/:dealId/rent-roll/upload', optionalAuth, upload.single('file'), uploadFile);
@@ -50,14 +63,14 @@ router.post('/:dealId/rent-roll/upload', optionalAuth, upload.single('file'), up
 // POST /api/v1/deals/:dealId/rent-roll (manual create)
 router.post('/:dealId/rent-roll', optionalAuth, createRentRoll);
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Per-rent-roll endpoints (with :rentRollId)
-// ─────────────────────────────────────────────────────────────────────────────
+// =============================================================================
+// PER-RENT-ROLL routes  (with :rentRollId)
+// =============================================================================
 
-// Mapping
+// ── Column mapping ────────────────────────────────────────────────────────────
 router.post('/:dealId/rent-roll/:rentRollId/mapping', optionalAuth, saveMapping);
 
-// Wizard steps
+// ── Wizard steps ─────────────────────────────────────────────────────────────
 router.get('/:dealId/rent-roll/:rentRollId/floorplans', optionalAuth, getFloorplans);
 router.put('/:dealId/rent-roll/:rentRollId/floorplans', optionalAuth, updateFloorplans);
 router.get('/:dealId/rent-roll/:rentRollId/occupancy', optionalAuth, getOccupancy);
@@ -68,21 +81,24 @@ router.put('/:dealId/rent-roll/:rentRollId/renovations', optionalAuth, updateRen
 router.put('/:dealId/rent-roll/:rentRollId/affordability', optionalAuth, updateAffordability);
 router.post('/:dealId/rent-roll/:rentRollId/finalize', optionalAuth, finalize);
 
-// Dashboard + Analytics
+// ── Dashboard  ← NEW full analytics ─────────────────────────────────────────
 router.get('/:dealId/rent-roll/:rentRollId/dashboard', optionalAuth, getDashboard);
-router.get('/:dealId/rent-roll/:rentRollId/analytics', optionalAuth, getAnalytics);   // ← NEW (with filters)
 
-// Warnings / Anomalies  ← NEW
+// ── Anomalies ← NEW separate endpoint (vs /warnings) ────────────────────────
+router.get('/:dealId/rent-roll/:rentRollId/anomalies', optionalAuth, getAnomalies);
+router.post('/:dealId/rent-roll/:rentRollId/anomalies/:anomalyId/resolve', optionalAuth, resolveAnomaly);
+
+// ── Warnings (server-side detection, kept for backward compat) ───────────────
 router.get('/:dealId/rent-roll/:rentRollId/warnings', optionalAuth, getWarnings);
 
-// Table view
+// ── Table & summary views ─────────────────────────────────────────────────────
 router.get('/:dealId/rent-roll/:rentRollId/units', optionalAuth, getCaptureUnits);
 router.get('/:dealId/rent-roll/:rentRollId/floor-plan-summary', optionalAuth, getFloorPlanSummary);
 
-// Export  ← NEW
+// ── Export ────────────────────────────────────────────────────────────────────
 router.get('/:dealId/rent-roll/:rentRollId/export', optionalAuth, exportToExcel);
 
-// CRUD
+// ── CRUD ─────────────────────────────────────────────────────────────────────
 router.get('/:dealId/rent-roll/:rentRollId', optionalAuth, getById);
 router.delete('/:dealId/rent-roll/:rentRollId', optionalAuth, deleteRentRoll);
 

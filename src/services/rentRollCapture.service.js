@@ -76,7 +76,23 @@ class RentRollCaptureService {
     await prisma.rentRollUnit.deleteMany({ where: { rent_roll_id: rentRollId } });
 
     // Apply mapping
-    const mappedUnits = applyMapping(rawRows, mapping);
+    const allMappedUnits = applyMapping(rawRows, mapping);
+
+    // Safety net: filter out garbage rows by validating unit_no.
+    // Catches any property headers, summary rows, or total rows that
+    // bypassed the excelParser filter (e.g. rows uploaded before the fix).
+    // Valid unit numbers are short (≤15 chars) and don't contain
+    // keywords like "units", "total", "occupied", "%".
+    const unitNoHeader = mapping['unit_no'];
+    const mappedUnits = unitNoHeader
+      ? allMappedUnits.filter((u) => {
+          if (u.unit_no == null) return false;
+          const s = String(u.unit_no).trim();
+          if (s.length === 0 || s.length > 15) return false;
+          if (/units?|total|occupied|%/i.test(s)) return false;
+          return true;
+        })
+      : allMappedUnits;
 
     // Bulk insert units
     let created = 0;

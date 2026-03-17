@@ -71,6 +71,22 @@ function parseRentRollFile(buffer, originalname = '') {
       const vals = validColIndices.map((i) => row[i]);
       return vals.some((v) => v !== null && v !== undefined && String(v).trim() !== '');
     })
+    .filter((row) => {
+      // Skip garbage rows: property group headers, summary rows, total rows
+      // These appear in many exported rent rolls and must not be treated as units
+      const firstCell = String(row[validColIndices[0]] ?? '').trim();
+      if (!firstCell) return false;
+      // "52 Units" or "Total 52 Units" style summary/total rows
+      if (/^\d+\s+units?$/i.test(firstCell)) return false;
+      if (/^total\s+\d+\s+units?/i.test(firstCell)) return false;
+      // Property group header: very long text with almost all other cells empty
+      const nonNull = validColIndices.filter((i) => {
+        const v = row[i];
+        return v !== null && v !== undefined && String(v).trim() !== '';
+      });
+      if (firstCell.length > 20 && nonNull.length <= 2) return false;
+      return true;
+    })
     .map((row) => {
       const obj = {};
       validColIndices.forEach((colIdx, j) => {

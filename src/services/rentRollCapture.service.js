@@ -99,31 +99,53 @@ class RentRollCaptureService {
     const BATCH = 500;
     for (let i = 0; i < mappedUnits.length; i += BATCH) {
       const batch = mappedUnits.slice(i, i + BATCH);
-      const data = batch.map((u) => ({
-        id: uuidv4(),
-        rent_roll_id: rentRollId,
-        unit_no: u.unit_no ? String(u.unit_no) : null,
-        floor_plan: u.floor_plan ? String(u.floor_plan) : null,
-        net_sqft: u.net_sqft != null ? parseInt(u.net_sqft) : null,
-        bedrooms: u.bedrooms != null ? parseInt(u.bedrooms) : null,
-        bathrooms: u.bathrooms != null ? parseFloat(u.bathrooms) : null,
-        unit_type: u.unit_type || null,
-        lease_type: u.lease_type || null,
-        renovation_status: u.renovation_status || null,
-        occupancy_status: u.occupancy_status ? String(u.occupancy_status) : null,
-        market_rent: u.market_rent != null ? parseFloat(u.market_rent) : null,
-        contractual_rent: u.contractual_rent != null ? parseFloat(u.contractual_rent) : null,
-        recurring_concessions: u.recurring_concessions != null ? parseFloat(u.recurring_concessions) : null,
-        net_effective_rent: u.net_effective_rent != null
-          ? parseFloat(u.net_effective_rent)
-          : (u.contractual_rent != null ? parseFloat(u.contractual_rent) : null),
-        lease_start_date: u.lease_start_date ? new Date(u.lease_start_date) : null,
-        lease_end_date: u.lease_end_date ? new Date(u.lease_end_date) : null,
-        move_in_date: u.move_in_date ? new Date(u.move_in_date) : null,
-        move_out_date: u.move_out_date ? new Date(u.move_out_date) : null,
-        tenant_name: u.tenant_name ? String(u.tenant_name) : null,
-        lease_term_months: u.lease_term_months != null ? parseInt(u.lease_term_months) : null,
-      }));
+      const data = batch.map((u) => {
+        // ── Auto-extract beds/baths from floor_plan pattern "N/N.NN" ──────
+        // Handles Excel files that have a single BD/BA column like "1/1.00"
+        // mapped to floor_plan, with no separate beds/baths columns.
+        let derivedBeds = u.bedrooms != null ? parseInt(u.bedrooms) : null;
+        let derivedBaths = u.bathrooms != null ? parseFloat(u.bathrooms) : null;
+
+        if (u.floor_plan) {
+          const fpStr = String(u.floor_plan).trim();
+          const fpMatch = fpStr.match(/^(\d+)\s*\/\s*([\d.]+)/);
+          if (fpMatch) {
+            // Only fill in what wasn't explicitly mapped
+            if (derivedBeds == null || isNaN(derivedBeds)) {
+              derivedBeds = parseInt(fpMatch[1], 10);
+            }
+            // parseFloat('1/1.00') = 1 in JS (stops at '/'), so baths from
+            // a single BD/BA column is always wrong — always re-derive it.
+            derivedBaths = parseFloat(fpMatch[2]);
+          }
+        }
+
+        return {
+          id: uuidv4(),
+          rent_roll_id: rentRollId,
+          unit_no: u.unit_no ? String(u.unit_no) : null,
+          floor_plan: u.floor_plan ? String(u.floor_plan) : null,
+          net_sqft: u.net_sqft != null ? parseInt(u.net_sqft) : null,
+          bedrooms: derivedBeds != null && !isNaN(derivedBeds) ? derivedBeds : null,
+          bathrooms: derivedBaths != null && !isNaN(derivedBaths) ? derivedBaths : null,
+          unit_type: u.unit_type || null,
+          lease_type: u.lease_type || null,
+          renovation_status: u.renovation_status || null,
+          occupancy_status: u.occupancy_status ? String(u.occupancy_status) : null,
+          market_rent: u.market_rent != null ? parseFloat(u.market_rent) : null,
+          contractual_rent: u.contractual_rent != null ? parseFloat(u.contractual_rent) : null,
+          recurring_concessions: u.recurring_concessions != null ? parseFloat(u.recurring_concessions) : null,
+          net_effective_rent: u.net_effective_rent != null
+            ? parseFloat(u.net_effective_rent)
+            : (u.contractual_rent != null ? parseFloat(u.contractual_rent) : null),
+          lease_start_date: u.lease_start_date ? new Date(u.lease_start_date) : null,
+          lease_end_date: u.lease_end_date ? new Date(u.lease_end_date) : null,
+          move_in_date: u.move_in_date ? new Date(u.move_in_date) : null,
+          move_out_date: u.move_out_date ? new Date(u.move_out_date) : null,
+          tenant_name: u.tenant_name ? String(u.tenant_name) : null,
+          lease_term_months: u.lease_term_months != null ? parseInt(u.lease_term_months) : null,
+        };
+      });
 
       await prisma.rentRollUnit.createMany({ data });
       created += batch.length;
@@ -480,7 +502,7 @@ class RentRollCaptureService {
     const renovationCounts = this._groupCount(units, 'renovation_status', 'Unrenovated');
 
     const occupied = units.filter((u) =>
-      u.occupancy_status?.toLowerCase() === 'occupied'
+      this._isOccupied(u.occupancy_status)
     ).length;
 
     return {
@@ -530,17 +552,36 @@ class RentRollCaptureService {
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // 14. FLOOR PLAN SUMMARY
+  // 14. FLOOR PLAN SUMMARY  — v2 (supports all 4 report types + all rent modes)
+  //
   // GET /deals/:dealId/rent-roll/:rentRollId/floor-plan-summary
+  //
+  // Query params:
+  //   unitMixType  = floorplanname | unitmix | unitsize | floorplancode
+  //   inPlaceType  = contractual | netEffective
+  //
+  // Every row ships ALL three pre-computed rent values so the frontend can
+  // switch modes ($/unit, $ total, $/sf) without a second API call:
+  //
+  //   Mode "1" – $/unit  → avg_market_rent / occupied_market_rent / in_place_rent
+  //   Mode "0" – $ total → market_rent_total / in_place_rent_total
+  //   Mode "2" – $/sf    → market_rent_psf  / in_place_rent_psf
   // ─────────────────────────────────────────────────────────────────────────
-  async getFloorPlanSummary(dealPk, rentRollId) {
+  async getFloorPlanSummary(dealPk, rentRollId, query = {}) {
+    const { unitMixType = 'floorplanname', inPlaceType = 'contractual' } = query;
     await this._getRentRoll(rentRollId, dealPk);
 
+    // ── fetch all units we need ─────────────────────────────────────────────
     const units = await prisma.rentRollUnit.findMany({
       where: { rent_roll_id: rentRollId },
       select: {
-        floor_plan: true, bedrooms: true, bathrooms: true,
-        net_sqft: true, market_rent: true, contractual_rent: true,
+        floor_plan: true,
+        bedrooms: true,
+        bathrooms: true,
+        net_sqft: true,
+        market_rent: true,
+        contractual_rent: true,
+        net_effective_rent: true,
         occupancy_status: true,
       },
     });
@@ -549,41 +590,205 @@ class RentRollCaptureService {
       where: { id: rentRollId }, select: { floorplan_meta: true },
     });
     const meta = rrMeta?.floorplan_meta || {};
+    const useNetEff = inPlaceType === 'netEffective';
 
+    // ── group units by the requested report type ────────────────────────────
     const grouped = {};
     for (const u of units) {
-      const key = u.floor_plan || 'Unknown';
+      const key  = this._fpGroupKey(u, unitMixType);
+      const name = this._fpDisplayName(u, key, unitMixType, meta);
+
       if (!grouped[key]) {
-        const fpMeta = meta[key] || {};
         grouped[key] = {
-          floor_plan: fpMeta.floor_plan_name || key,
-          bedrooms: u.bedrooms,
-          bathrooms: u.bathrooms ? Number(u.bathrooms) : null,
-          units: 0, occupied: 0, vacant: 0,
-          total_sqft: 0, total_market: 0, total_contract: 0,
+          _key:     key,
+          _name:    name,
+          _rawCode: u.floor_plan || key,
+          bedrooms: (['floorplanname','floorplancode','unitmix'].includes(unitMixType))
+                      ? (u.bedrooms ?? null)
+                      : null,
+          bathrooms: (['floorplanname','floorplancode'].includes(unitMixType))
+                      ? (u.bathrooms != null ? Number(u.bathrooms) : null)
+                      : null,
+          units: 0, occupied: 0, vacant: 0, non_rev: 0,
+          tot_sqft: 0,
+          // sums over ALL units
+          sum_mkt_all:   0,
+          // sums over OCCUPIED units only
+          sum_mkt_occ:   0,
+          sum_contr_occ: 0,
+          sum_neff_occ:  0,
         };
       }
-      grouped[key].units++;
-      const occ = u.occupancy_status?.toLowerCase();
-      if (occ === 'occupied') grouped[key].occupied++;
-      else grouped[key].vacant++;
-      grouped[key].total_sqft += u.net_sqft || 0;
-      grouped[key].total_market += Number(u.market_rent) || 0;
-      grouped[key].total_contract += Number(u.contractual_rent) || 0;
+
+      const g = grouped[key];
+      g.units++;
+      g.tot_sqft    += Number(u.net_sqft)      || 0;
+      g.sum_mkt_all += Number(u.market_rent)   || 0;
+
+      if (this._isOccupied(u.occupancy_status)) {
+        g.occupied++;
+        g.sum_mkt_occ   += Number(u.market_rent)         || 0;
+        g.sum_contr_occ += Number(u.contractual_rent)    || 0;
+        g.sum_neff_occ  += Number(u.net_effective_rent)
+                            || Number(u.contractual_rent) || 0;
+      } else if (this._isVacant(u.occupancy_status)) {
+        g.vacant++;
+      } else {
+        // notice, down, model, admin, etc. → non-revenue
+        g.non_rev++;
+      }
     }
 
-    return Object.values(grouped).map((fp) => ({
-      floor_plan: fp.floor_plan,
-      bedrooms: fp.bedrooms,
-      bathrooms: fp.bathrooms,
-      units: fp.units,
-      occupied: fp.occupied,
-      vacant: fp.vacant,
-      occupancy_pct: fp.units > 0 ? Math.round((fp.occupied / fp.units) * 1000) / 10 : 0,
-      avg_sqft: fp.units > 0 ? Math.round(fp.total_sqft / fp.units) : 0,
-      avg_market_rent: fp.units > 0 ? Math.round(fp.total_market / fp.units) : 0,
-      avg_contract_rent: fp.units > 0 ? Math.round(fp.total_contract / fp.units) : 0,
-    }));
+    // ── helper: 6-decimal precision (matches RedIQ output) ─────────────────
+    const r6 = (v) => Math.round(v * 1000000) / 1000000;
+
+    // ── build per-group rows ────────────────────────────────────────────────
+    const rows = Object.values(grouped)
+      .sort((a, b) => {
+        if (unitMixType === 'unitmix')  return (a.bedrooms ?? 0) - (b.bedrooms ?? 0);
+        if (unitMixType === 'unitsize') {
+          // Key is "sqft_531" — must strip prefix before parseInt
+          const sfA = parseInt(a._key.replace('sqft_', ''), 10) || 0;
+          const sfB = parseInt(b._key.replace('sqft_', ''), 10) || 0;
+          return sfA - sfB;
+        }
+        return a._name.localeCompare(b._name);
+      })
+      .map((g) => {
+        // per-unit averages
+        const avg_sqft   = g.units    > 0 ? Math.round(g.tot_sqft      / g.units)    : 0;
+        const avg_mkt    = g.units    > 0 ? g.sum_mkt_all  / g.units                 : 0;
+        const occ_mkt    = g.occupied > 0 ? g.sum_mkt_occ  / g.occupied              : 0;
+        const avg_contr  = g.occupied > 0 ? g.sum_contr_occ / g.occupied             : 0;
+        const avg_neff   = g.occupied > 0 ? g.sum_neff_occ  / g.occupied             : 0;
+        const in_place   = useNetEff  ? avg_neff : avg_contr;
+
+        return {
+          // identity
+          floor_plan:            g._name,
+          floor_plan_code:       g._rawCode,
+          // unit info
+          bedrooms:              g.bedrooms,
+          bathrooms:             g.bathrooms,
+          units:                 g.units,
+          occupied:              g.occupied,
+          vacant:                g.vacant,
+          non_rev:               g.non_rev,
+          occupancy_pct:         g.units > 0
+                                   ? Math.round((g.occupied / g.units) * 10000) / 100
+                                   : 0,
+          avg_sqft,
+
+          // ── Mode "1"  –  $/unit averages ───────────────────────────────
+          avg_market_rent:       r6(avg_mkt),
+          avg_contract_rent:     r6(in_place),   // ← alias kept for backward compat
+          occupied_market_rent:  r6(occ_mkt),
+          in_place_rent:         r6(in_place),
+
+          // ── Mode "0"  –  $ totals ───────────────────────────────────────
+          // All-units market total (NumUnits × avg)
+          market_rent_total:     r6(avg_mkt   * g.units),
+          // Occupied in-place total (OccupiedNumUnits × avg)
+          in_place_rent_total:   r6(in_place  * g.occupied),
+
+          // ── Mode "2"  –  $/sf ───────────────────────────────────────────
+          market_rent_psf:       avg_sqft > 0 ? r6(avg_mkt  / avg_sqft) : 0,
+          in_place_rent_psf:     avg_sqft > 0 ? r6(in_place / avg_sqft) : 0,
+        };
+      });
+
+    // ── Total / Average row ─────────────────────────────────────────────────
+    const totUnits   = rows.reduce((s, r) => s + r.units,    0);
+    const totOcc     = rows.reduce((s, r) => s + r.occupied, 0);
+    const totVac     = rows.reduce((s, r) => s + r.vacant,   0);
+    const totNonRev  = rows.reduce((s, r) => s + r.non_rev,  0);
+    const totSqft    = Object.values(grouped).reduce((s, g) => s + g.tot_sqft, 0);
+    const avgSqftTot = totUnits > 0 ? Math.round(totSqft / totUnits) : 0;
+
+    // Weighted averages (weighted by unit/occupied count to match RedIQ)
+    const wAvgMkt   = totUnits > 0
+      ? rows.reduce((s, r) => s + r.avg_market_rent      * r.units,    0) / totUnits
+      : 0;
+    const wOccMkt   = totOcc > 0
+      ? rows.reduce((s, r) => s + r.occupied_market_rent * r.occupied, 0) / totOcc
+      : 0;
+    const wInPlace  = totOcc > 0
+      ? rows.reduce((s, r) => s + r.in_place_rent        * r.occupied, 0) / totOcc
+      : 0;
+    const totMktTotal = rows.reduce((s, r) => s + r.market_rent_total,   0);
+    const totIPTotal  = rows.reduce((s, r) => s + r.in_place_rent_total, 0);
+
+    rows.push({
+      floor_plan:            'Total / Average',
+      floor_plan_code:       null,
+      bedrooms:              null,
+      bathrooms:             null,
+      units:                 totUnits,
+      occupied:              totOcc,
+      vacant:                totVac,
+      non_rev:               totNonRev,
+      occupancy_pct:         totUnits > 0
+                               ? Math.round((totOcc / totUnits) * 10000) / 100
+                               : 0,
+      avg_sqft:              avgSqftTot,
+      avg_market_rent:       r6(wAvgMkt),
+      avg_contract_rent:     r6(wInPlace),
+      occupied_market_rent:  r6(wOccMkt),
+      in_place_rent:         r6(wInPlace),
+      market_rent_total:     r6(totMktTotal),
+      in_place_rent_total:   r6(totIPTotal),
+      market_rent_psf:       avgSqftTot > 0 ? r6(wAvgMkt  / avgSqftTot) : 0,
+      in_place_rent_psf:     avgSqftTot > 0 ? r6(wInPlace / avgSqftTot) : 0,
+    });
+
+    return rows;
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Helpers: floor plan grouping key + display name
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Returns the GROUP KEY used to bucket units together.
+   *
+   *  floorplanname  → raw floor_plan string  (e.g. "1/1.00")
+   *  floorplancode  → same as above (code IS the key, name may differ in meta)
+   *  unitmix        → "beds_N"  (groups all 1-bed, all 2-bed, etc.)
+   *  unitsize       → "sqft_N"  (groups by exact sqft — matches RedIQ)
+   */
+  _fpGroupKey(unit, unitMixType) {
+    switch (unitMixType) {
+      case 'unitmix':       return `beds_${unit.bedrooms ?? 0}`;
+      case 'unitsize':      return `sqft_${unit.net_sqft  ?? 0}`;
+      case 'floorplancode': return unit.floor_plan || 'Unknown';
+      default:              return unit.floor_plan || 'Unknown'; // floorplanname
+    }
+  }
+
+  /**
+   * Returns the human-readable label shown in the table's first column.
+   *
+   *  floorplanname  → looks up meta.floor_plan_name (set in wizard), falls back to code
+   *  floorplancode  → raw code string (e.g. "1/1.00")
+   *  unitmix        → "Studio" / "1 Bed" / "2 Bed" etc.
+   *  unitsize       → "531 sf" / "661 sf" etc.
+   */
+  _fpDisplayName(unit, groupKey, unitMixType, meta) {
+    switch (unitMixType) {
+      case 'unitmix': {
+        const b = unit.bedrooms ?? 0;
+        return b === 0 ? 'Studio' : `${b} Bed`;
+      }
+      case 'unitsize':
+        return `${unit.net_sqft ?? 0} sf`;
+      case 'floorplancode':
+        return unit.floor_plan || 'Unknown';
+      default: {
+        // floorplanname — respect wizard-renamed floor plans stored in meta
+        const fpMeta = meta[groupKey] || {};
+        return fpMeta.floor_plan_name || groupKey;
+      }
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -626,7 +831,7 @@ class RentRollCaptureService {
     });
     const total = units.length;
     const occupied = units.filter((u) =>
-      u.occupancy_status?.toLowerCase() === 'occupied'
+      this._isOccupied(u.occupancy_status)
     ).length;
     return { total, occupied };
   }
@@ -642,13 +847,63 @@ class RentRollCaptureService {
       .sort((a, b) => b.value - a.value);
   }
 
+  /**
+   * Normalise raw occupancy code from ANY rent-roll format → canonical string.
+   *
+   * Handles every real-world variant we've seen:
+   *   Yardi/MRI:  "Current", "Notice-Unrented", "Notice-Rented", "Vacant-Unrented", "Vacant-Rented"
+   *   Generic:    "Occupied", "Vacant", "OCC", "VAC", "O", "V"
+   *   Notice:     "NTV", "Notice", "N"
+   *   Down/Model: "Down", "D", "Model", "Admin", "Employee"
+   */
   _normalizeOccupancyStatus(code) {
-    const c = (code || '').toLowerCase();
-    if (c === 'occupied' || c === 'occ' || c === 'o') return 'Occupied';
-    if (c === 'vacant' || c === 'vac' || c === 'v') return 'Vacant';
-    if (c === 'notice' || c === 'ntv' || c === 'n') return 'Notice';
+    const c = (code || '').toLowerCase().trim();
+
+    // ── Occupied variants ──────────────────────────────────────────────────
+    if (c === 'occupied' || c === 'occ' || c === 'o' || c === 'current') return 'Occupied';
+
+    // ── Vacant variants ────────────────────────────────────────────────────
+    if (
+      c === 'vacant' || c === 'vac' || c === 'v' ||
+      c === 'vacant-unrented' || c === 'vacant-rented' ||
+      c === 'unoccupied'
+    ) return 'Vacant';
+
+    // ── Notice variants ────────────────────────────────────────────────────
+    if (
+      c === 'notice' || c === 'ntv' || c === 'n' ||
+      c === 'notice-unrented' || c === 'notice-rented' ||
+      c.startsWith('ntv') || c.startsWith('notice')
+    ) return 'Notice';
+
+    // ── Down / Non-revenue variants ────────────────────────────────────────
     if (c === 'down' || c === 'd') return 'Down';
-    return 'Vacant'; // safe default
+    if (c === 'model' || c === 'admin' || c === 'employee' || c === 'staff') return 'Model';
+
+    return 'Vacant'; // safest default — treats unknown as unoccupied, not occupied
+  }
+
+  /**
+   * Returns true if this occupancy status (raw or normalised) means "Occupied".
+   * Use this everywhere instead of hardcoding === 'occupied'.
+   */
+  _isOccupied(status) {
+    const c = (status || '').toLowerCase().trim();
+    return (
+      c === 'occupied' || c === 'occ' || c === 'o' || c === 'current'
+    );
+  }
+
+  /**
+   * Returns true if this occupancy status means "Vacant" (unoccupied but revenue-generating).
+   */
+  _isVacant(status) {
+    const c = (status || '').toLowerCase().trim();
+    return (
+      c === 'vacant' || c === 'vac' || c === 'v' ||
+      c === 'vacant-unrented' || c === 'vacant-rented' ||
+      c === 'unoccupied'
+    );
   }
 }
 

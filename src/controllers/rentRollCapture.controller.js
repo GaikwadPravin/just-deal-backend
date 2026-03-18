@@ -179,7 +179,7 @@ const getUnits = async (req, res, next) => {
 // GET /deals/:dealId/rent-roll/:rentRollId/floor-plan-summary
 const getFloorPlanSummary = async (req, res, next) => {
   try {
-    const data = await captureService.getFloorPlanSummary(req.params.dealId, req.params.rentRollId);
+    const data = await captureService.getFloorPlanSummary(req.params.dealId, req.params.rentRollId, req.query);
     successResponse(res, data);
   } catch (err) { next(err); }
 };

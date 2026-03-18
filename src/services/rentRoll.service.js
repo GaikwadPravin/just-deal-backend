@@ -82,7 +82,9 @@ class RentRollService {
           total_sqft: 0, total_market_rent: 0, total_contract_rent: 0 };
       }
       mix[key].count++;
-      if (u.occupancy_status === 'Occupied') mix[key].occupied++;
+      const occStatus = (u.occupancy_status || '').toLowerCase().trim();
+      const isOcc = occStatus === 'occupied' || occStatus === 'occ' || occStatus === 'o' || occStatus === 'current';
+      if (isOcc) mix[key].occupied++;
       mix[key].total_sqft += u.net_sqft || 0;
       mix[key].total_market_rent += Number(u.market_rent) || 0;
       mix[key].total_contract_rent += Number(u.contractual_rent) || 0;

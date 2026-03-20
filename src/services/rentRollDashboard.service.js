@@ -44,6 +44,7 @@ class RentRollDashboardService {
         lease_start_date: true,
         lease_end_date: true,
         move_in_date: true,
+        tenant_name: true,
       },
     });
 
@@ -210,6 +211,16 @@ class RentRollDashboardService {
       .slice(-24) // last 24 months
       .map(([month, leases]) => ({ month, leases }));
 
+    // --- Lease Timeline (Gantt) ---------------------------------------------
+    const lease_timeline = allUnits
+      .filter(u => u.lease_start_date && u.lease_end_date)
+      .map(u => ({
+        unit_no: u.unit_no,
+        start: u.lease_start_date,
+        end: u.lease_end_date,
+        tenant: u.tenant_name || 'Tenant'
+      }));
+
     // ─── Feature Flags / Settings ────────────────────────────────────────────
     const rentTypes = [...new Set(allUnits.map(u => u.lease_type || 'Market').filter(Boolean))];
     const renovationStatuses = [...new Set(allUnits.map(u => u.renovation_status || 'Unrenovated').filter(Boolean))];
@@ -266,6 +277,7 @@ class RentRollDashboardService {
       rent_by_renovation,
       // Feature flags
       settings,
+      lease_timeline,
     };
   }
 
